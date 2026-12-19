@@ -49,13 +49,17 @@ class ESNLayer(Layer):
     spectral_radius : spectral radius of W
     input_scaling : scale of the input weights (and bias)
     connectivity : fraction of non-zero recurrent weights per row (1 = dense)
+    backend : batch computations (states) in 'numpy' (columns, default
+              float64) or 'torch' (rows, default torch.float32), see Layer
+    dtype : dtype of the batch computations (None: default of the backend)
     '''
 
     supports_ip = True
     _leak = 1.0          # leaking rate used by the IP pre-training rule (none for the ESN)
 
-    def __init__(self, units=100, spectral_radius=0.9, input_scaling=1.0, connectivity=1.0):
-        super(ESNLayer, self).__init__(units, spectral_radius, input_scaling, connectivity)
+    def __init__(self, units=100, spectral_radius=0.9, input_scaling=1.0, connectivity=1.0,
+                 backend='numpy', dtype=None):
+        super(ESNLayer, self).__init__(units, spectral_radius, input_scaling, connectivity, backend, dtype)
         self._gain = None
         self._bias = None
         self._ip_active = False      # True once gain/bias differ from 1/0 (IP or user-set)
@@ -71,6 +75,7 @@ class ESNLayer(Layer):
     def gain(self, value):
         self._gain = value
         self._ip_active = True
+        self._bw = None
 
     @property
     def bias(self):
@@ -80,6 +85,7 @@ class ESNLayer(Layer):
     def bias(self, value):
         self._bias = value
         self._ip_active = True
+        self._bw = None
 
     # ------------------------------------------------------------------
     # initialization
@@ -124,6 +130,35 @@ class ESNLayer(Layer):
         return x
 
     # ------------------------------------------------------------------
+    # batch computations (numpy or torch backend)
+    # ------------------------------------------------------------------
+    def _make_batch_weights(self):
+        w = super(ESNLayer, self)._make_batch_weights()
+        if self._ip_active:   # gain and bias of the activation (G, B: same shape as b)
+            if self.backend == 'torch':
+                t = lambda a: _torch_like(a[:, 0], w.b)
+            else:
+                t = lambda a: np.ascontiguousarray(a, dtype=w.b.dtype)
+            w.G, w.B = t(self._gain), t(self._bias)
+        return w
+
+    def _net(self, X_prev, U):
+        '''input of the activation, (units, B) numpy or (B, units) torch'''
+        w = self.batch_weights()
+        if self.backend == 'torch':
+            net = U @ w.Win + X_prev @ w.W + w.b
+        else:
+            net = w.W @ X_prev + w.Win @ U + w.b
+        if self._ip_active:
+            net = w.G * net + w.B
+        return net
+
+    def states(self, X_prev, U):
+        '''x = tanh(W x_prev + Win u + b) for each sample (column with the numpy
+        backend, row with the torch backend), see Layer.states'''
+        return _tanh(self._net(X_prev, U), self.backend)
+
+    # ------------------------------------------------------------------
     # deep intrinsic plasticity (DeepESN 1.x)
     # ------------------------------------------------------------------
     def intrinsic_plasticity_states(self, inputs, IPconf):
@@ -155,4 +190,16 @@ class ESNLayer(Layer):
             self._gain = self._gain + deltaGain
             self._bias = self._bias + deltaBias
         self._ip_active = True
+        self._bw = None
         return state
+
+
+def _tanh(x, backend):
+    if backend == 'torch':
+        return x.tanh()
+    return np.tanh(x)
+
+
+def _torch_like(a, ref):
+    import torch
+    return torch.tensor(np.ascontiguousarray(a), dtype=ref.dtype, device=ref.device)

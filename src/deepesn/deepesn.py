@@ -89,6 +89,13 @@ class DeepESN(object):
     Initialization: seed=None uses the global generators np.random and random
     (as DeepESN 1.x); an int seed uses private generators that reproduce the
     same weights as np.random.seed(seed); random.seed(seed).
+
+    Batch computations: states(X_prev, U) computes one time step of B
+    independent samples through all the layers, and compute_states_batch(U)
+    the states of B sequences, in NumPy or in PyTorch (the backend of the
+    layers, e.g. layers=[ESNLayer(100, backend='torch')]); with the torch
+    backend the model can be moved to a device (to) and its trained tensors,
+    if any, are given by parameters().
     '''
 
     def __init__(self, Nu, Nr=None, Nl=None, configs=None, verbose=0, layers=None, readout=None, seed=None):
@@ -401,6 +408,74 @@ class DeepESN(object):
         '''Restore a context returned by get_context().'''
         for L, c in zip(self.layers, context):
             L.set_context(c)
+
+    # ------------------------------------------------------------------
+    # batch computations: B independent samples (numpy or torch backend)
+    # ------------------------------------------------------------------
+    @property
+    def backend(self):
+        '''backend of the batch computations of the layers ('numpy' or 'torch')'''
+        backends = set(getattr(L, 'backend', 'numpy') for L in self.layers)
+        if len(backends) > 1:
+            raise ValueError('layers with different backends: %s' % ', '.join(sorted(backends)))
+        return backends.pop()
+
+    def states(self, X_prev, U):
+        '''
+        Global states of B independent samples after one time step: each layer
+        is fed by the new states of the previous one. numpy backend: inputs U
+        (Nu, B), global states X_prev and result (units, B); torch backend:
+        U (B, Nu), X_prev and result (B, units).
+        '''
+        if self.Nl == 1:
+            return self.layers[0].states(X_prev, U)
+        torch_backend = self.backend == 'torch'
+        x, out = U, []
+        for layer, L in enumerate(self.layers):
+            sl = self.layer_slice(layer)
+            x = L.states(X_prev[:, sl] if torch_backend else X_prev[sl, :], x)
+            out.append(x)
+        if torch_backend:
+            import torch
+            return torch.cat(out, 1)
+        return np.concatenate(out, 0)
+
+    def compute_states_batch(self, inputs, initial_states=None):
+        '''
+        Global states of B input sequences, from initial_states (zero by
+        default): numpy backend inputs (Nu, T, B), initial_states (units, B),
+        states (units, T, B); torch backend inputs (B, T, Nu), initial_states
+        (B, units), states (B, T, units) (differentiable, e.g. to train the
+        tensors of parameters() by backpropagation through time). The online
+        context of the layers is not changed.
+        '''
+        if self.backend == 'torch':
+            import torch
+            B, T = inputs.shape[0], inputs.shape[1]
+            x = inputs.new_zeros(B, self.units) if initial_states is None else initial_states
+            out = []
+            for t in range(T):
+                x = self.states(x, inputs[:, t])
+                out.append(x)
+            return torch.stack(out, 1)
+        T, B = inputs.shape[1], inputs.shape[2]
+        x = np.zeros((self.units, B)) if initial_states is None else initial_states
+        out = np.empty((self.units, T, B), dtype=np.result_type(x, inputs))
+        for t in range(T):
+            x = self.states(x, inputs[:, t, :])
+            out[:, t, :] = x
+        return out
+
+    def to(self, device):
+        '''Move the weights of the layers with the torch backend to device.'''
+        for L in self.layers:
+            if hasattr(L, 'to'):
+                L.to(device)
+        return self
+
+    def parameters(self):
+        '''Trained tensors of the layers with the torch backend (none by default).'''
+        return [p for L in self.layers if hasattr(L, 'parameters') for p in L.parameters()]
 
     # ------------------------------------------------------------------
     # readout and generation

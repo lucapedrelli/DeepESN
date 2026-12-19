@@ -30,7 +30,7 @@ from .readouts import Readout, SVDReadout, NEReadout, iNEReadout, RLSReadout, Ri
 from .layers import Layer, ESNLayer, LiESNLayer
 from .tasks import Task, MemoryCapacity
 
-__version__ = '1.2.0'
+__version__ = '1.3.0'
 
 __all__ = ['DeepESN',
            'Readout', 'SVDReadout', 'NEReadout', 'iNEReadout', 'RLSReadout', 'RidgeReadout',

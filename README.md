@@ -29,7 +29,8 @@ pip install DeepESN
 ```
 
 Development version (from this repository): `pip install -e .`
-The `Ridge` readout needs scikit-learn (`pip install "DeepESN[ridge]"`).
+The `Ridge` readout needs scikit-learn (`pip install "DeepESN[ridge]"`), the torch backend of the layers PyTorch
+(`pip install "DeepESN[torch]"`).
 
 ## DeepESN 1.x API (unchanged)
 
@@ -47,6 +48,38 @@ outputs = deepESN.computeOutput(states)
 
 `configs.readout.trainMethod` selects the training of the readout: `'SVD'`, `'NE'` (also in dual form when the
 features are more than the time steps), `'Ridge'` (scikit-learn), and the online `'iNE'` and `'RLS'`.
+
+## New in 1.3: batch computations in NumPy or PyTorch
+
+`ESNLayer` and `LiESNLayer` (and new layers derived from `Layer`) also compute one time step of **B independent
+samples** (`states(X_prev, U)`), e.g. on the samples of a replay buffer in reinforcement learning, with one of two
+backends and the same weights:
+
+| `backend` | Arrays | Shapes | Default dtype |
+|---|---|---|---|
+| `'numpy'` (default) | NumPy | one column per sample: U (input_dim, B), X_prev (units, B) | float64 |
+| `'torch'` | PyTorch tensors | one row per sample: U (B, input_dim), X_prev (B, units) | torch.float32 |
+
+The DeepESN model stacks them: `model.states(X_prev, U)` computes one step of the global state through all the layers
+and `model.compute_states_batch(U)` the states of B sequences (NumPy (Nu, T, B), PyTorch (B, T, Nu)).
+
+```python
+import torch
+from deepesn import DeepESN, ESNLayer, LiESNLayer
+
+model = DeepESN(3, layers=[ESNLayer(100, 0.9, 0.5, backend='torch'),
+                           LiESNLayer(100, 0.9, 0.5, leaking_rate=0.5, backend='torch')], seed=0)
+X = model.compute_states_batch(torch.randn(32, 50, 3))        # (32, 50, 200), differentiable
+x = model.states(torch.zeros(32, model.units), torch.randn(32, 3))   # one step of 32 samples
+model.to('cuda')                                              # weights of the torch backend on the GPU
+```
+
+The weights and their initialization are those of the layer (`W`, `Win`, same seed, same numbers as 1.2); the batch
+computations use copies in the backend (`layer.batch_weights()`), made when first needed and again after a change of
+`W` or `Win`. With the torch backend the reservoir is fixed (no trained tensors); a tensor of `batch_weights()` set
+with `requires_grad_()` is trained by gradient and returned by `parameters()`. PyTorch is imported only by the torch
+backend: it is not a requirement of the library. Everything else (DeepESN 1.x API, `compute_states`, `step`,
+`generate`, readouts, tasks) is unchanged and gives the same results as 1.2.
 
 ## New in 1.2: layers, readouts, tasks
 

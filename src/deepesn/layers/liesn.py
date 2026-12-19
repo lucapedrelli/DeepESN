@@ -30,7 +30,7 @@ https://www.santannapisa.it/it/istituto/tecip
 
 import numpy as np
 
-from .esn import ESNLayer
+from .esn import ESNLayer, _tanh
 
 
 class LiESNLayer(ESNLayer):
@@ -54,11 +54,12 @@ class LiESNLayer(ESNLayer):
     input_scaling : scale of the input weights (and bias)
     leaking_rate : leaking rate a
     connectivity : fraction of non-zero recurrent weights per row (1 = dense)
+    backend, dtype : batch computations (states), see ESNLayer
     '''
 
     def __init__(self, units=100, spectral_radius=0.9, input_scaling=1.0, leaking_rate=1.0,
-                 connectivity=1.0):
-        super(LiESNLayer, self).__init__(units, spectral_radius, input_scaling, connectivity)
+                 connectivity=1.0, backend='numpy', dtype=None):
+        super(LiESNLayer, self).__init__(units, spectral_radius, input_scaling, connectivity, backend, dtype)
         self.leaking_rate = np.float64(leaking_rate)
 
     def _repr_params(self):
@@ -114,3 +115,10 @@ class LiESNLayer(ESNLayer):
         x = (1.0 - a) * x_prev + a * np.tanh(net)
         self._x = x
         return x
+
+    def states(self, X_prev, U):
+        '''x = (1 - a) x_prev + a tanh(W x_prev + Win u + b) for each sample
+        (column with the numpy backend, row with the torch backend), see
+        Layer.states'''
+        a = float(self.leaking_rate)
+        return (1.0 - a) * X_prev + a * _tanh(self._net(X_prev, U), self.backend)
